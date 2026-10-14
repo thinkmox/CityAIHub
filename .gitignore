@@ -32,4 +32,30 @@ build/
 ### VS Code ###
 .vscode/
 /frontend-vue/.vite/
+/frontend-vue/node_modules/
 
+### deploy（本地生成物）
+docker/rocketmq/broker.conf
+
+
+### 密钥（仅本地保留，不入库）
+deploy/secrets.local.env
+
+### 本地文档与草稿（仅本地保留，不入库）
+PLAN-*.md
+docs/interview-intro.md
+docs/resume-*.docx
+辅助对话恢复*.md
+
+### 调试缓存与压测/截图产物
+chat-history.json
+chat-memory.json
+chat-pdf.json
+chat-pdf.properties
+gui-test-screenshots/
+tools/bench/monitor_capture.log
+tools/bench/results/
+
+### e2e 本地运行产物
+tools/e2e/node_modules/
+tools/e2e/profile/
