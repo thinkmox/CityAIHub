@@ -1,0 +1,24 @@
+# CityAIHub systemd 服务单元（服务器部署用）
+# 安装:
+#   sudo cp deploy/cityaihub.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now cityaihub
+[Unit]
+Description=CityAIHub Spring Boot backend
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/cityaihub
+# 服务器上 Redis 按 application.yaml 设置了 requirepass 123456，无需覆盖密码
+Environment=SPRING_AI_OPENAI_API_KEY=SET_ME_DASHSCOPE_KEY
+# 4GB 内存的机器建议显式限制堆，避免挤占 Milvus/RocketMQ
+Environment=JAVA_OPTS=-Xms256m -Xmx1g
+ExecStart=/usr/bin/java $JAVA_OPTS -jar /opt/cityaihub/hm-dianping-0.0.1-SNAPSHOT.jar
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
