@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hmdp.config.RocketMQConstants;
+import com.hmdp.config.SeckillProperties;
 import com.hmdp.dto.Result;
 import com.hmdp.entity.SeckillVoucher;
 import com.hmdp.entity.Voucher;
@@ -25,6 +26,8 @@ import org.springframework.transaction.annotation.Transactional;
 import jakarta.annotation.Resource;
 import java.time.LocalDateTime;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static com.hmdp.utils.RedisConstants.SECKILL_ORDER_PENDING_KEY;
@@ -52,6 +55,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     private IVoucherService voucherService;
     @Resource
     private ObjectMapper objectMapper;
+    @Resource
+    private SeckillProperties seckillProperties;
 
     private static final DefaultRedisScript<Long> SECKILL_SCRIPT;
 
@@ -151,17 +156,40 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
 
         try {
+            long closeSeconds = Math.max(1L, seckillProperties.getCloseSeconds());
             rocketMQTemplate.syncSendDelayTimeMills(
                     RocketMQConstants.ORDER_TIMEOUT_DESTINATION,
                     String.valueOf(orderId),
-                    RocketMQConstants.ORDER_PAYMENT_TIMEOUT_MILLIS
+                    TimeUnit.SECONDS.toMillis(closeSeconds)
             );
-            log.info("订单超时延迟消息已发送，订单ID={}, 15分钟后自动关闭", orderId);
+            log.info("订单超时延迟消息已发送，订单ID={}，{}秒后自动关闭", orderId, closeSeconds);
         } catch (Exception e) {
             log.error("订单超时延迟消息发送失败，订单ID: {}", orderId, e);
         }
 
         return Result.ok(orderId);
+    }
+
+    @Override
+    public Result queryOrder(Long orderId) {
+        Long userId = UserHolder.getUser().getId();
+        VoucherOrder order = getById(orderId);
+        if (order == null) {
+            return Result.fail("订单不存在");
+        }
+        if (!order.getUserId().equals(userId)) {
+            log.warn("订单归属校验失败，拒绝查询，orderId={}, 订单归属userId={}, 当前userId={}", orderId, order.getUserId(), userId);
+            return Result.fail("订单不属于当前用户");
+        }
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("id", order.getId());
+        data.put("voucherId", order.getVoucherId());
+        data.put("status", order.getStatus());
+        data.put("payType", order.getPayType());
+        data.put("payTime", order.getPayTime());
+        data.put("createTime", order.getCreateTime());
+        return Result.ok(data);
     }
 
     @Override

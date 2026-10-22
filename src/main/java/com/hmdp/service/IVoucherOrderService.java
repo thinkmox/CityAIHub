@@ -16,6 +16,13 @@ public interface IVoucherOrderService extends IService<VoucherOrder> {
 
     Result seckillVoucher(Long voucherId);
 
+    /**
+     * 查询订单状态（校验归属，防止横向越权）
+     * @param orderId 订单id
+     * @return 订单信息（id/voucherId/status/payTime 等）
+     */
+    Result queryOrder(Long orderId);
+
     void createVoucherOrder(VoucherOrder voucherOrder);
 
     void closeTimeoutOrder(Long orderId);

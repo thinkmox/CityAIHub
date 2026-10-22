@@ -1,7 +1,5 @@
 package com.hmdp.config;
 
-import java.util.concurrent.TimeUnit;
-
 public final class RocketMQConstants {
 
     private RocketMQConstants() {
@@ -16,6 +14,4 @@ public final class RocketMQConstants {
     public static final String ORDER_TIMEOUT_TAG = "close";
     public static final String ORDER_TIMEOUT_DESTINATION = ORDER_TIMEOUT_TOPIC + ":" + ORDER_TIMEOUT_TAG;
     public static final String ORDER_TIMEOUT_CONSUMER_GROUP = "hmdp-order-timeout-consumer";
-
-    public static final long ORDER_PAYMENT_TIMEOUT_MILLIS = TimeUnit.MINUTES.toMillis(15);
 }
