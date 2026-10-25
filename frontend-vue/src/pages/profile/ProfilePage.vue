@@ -216,7 +216,7 @@ import { ArrowRight } from '@element-plus/icons-vue';
 import BottomNav from '@/components/layout/BottomNav.vue';
 import { profileApi } from '@/api/modules/profile';
 import { blogApi } from '@/api/modules/blog';
-import { paymentApi } from '@/api/modules/payment';
+import { voucherApi } from '@/api/modules/voucher';
 import { shopApi } from '@/api/modules/shop';
 import { useAiStore } from '@/store/ai';
 import { useUserStore } from '@/store/user';
@@ -334,11 +334,17 @@ function removeOrder(orderId) {
 
 async function refreshOrderStatus(order) {
   try {
-    const status = await paymentApi.status(order.orderId);
-    userStore.updateOrder(order.orderId, { status: Number(status) });
+    const result = await voucherApi.getOrder(order.orderId);
+    const status = Number(result?.status);
+    userStore.updateOrder(order.orderId, { status, payTime: result?.payTime || null });
     ElMessage.success(`订单状态：${formatOrderStatus(status)}`);
   } catch (error) {
-    ElMessage.error(error?.message || '刷新订单状态失败');
+    const message = String(error?.message || '');
+    if (message.includes('订单不存在')) {
+      ElMessage.warning('秒杀订单仍在异步落库中，请稍后再刷新');
+      return;
+    }
+    ElMessage.error(message || '刷新订单状态失败');
   }
 }
 
@@ -408,7 +414,7 @@ function formatOrderStatus(status) {
     case 1: return '待支付';
     case 2: return '已支付';
     case 3: return '已核销';
-    case 4: return '已取消';
+    case 4: return '已关闭';
     case 5: return '退款中';
     case 6: return '已退款';
     default: return '未知状态';

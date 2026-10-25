@@ -4,6 +4,7 @@ package com.hmdp.controller;
 import com.hmdp.dto.Result;
 import com.hmdp.service.IVoucherOrderService;
 import com.hmdp.utils.SlidingWindowLimit;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,6 +30,16 @@ public class VoucherOrderController {
     @PostMapping("/buy/{id}")
     public Result buyVoucher(@PathVariable("id") Long voucherId) {
         return voucherOrderService.buyVoucher(voucherId);
+    }
+
+    /**
+     * 查询订单状态（服务端校验订单归属，防止横向越权）
+     * @param orderId 订单id
+     * @return 订单信息（id/voucherId/status/payTime 等）
+     */
+    @GetMapping("/{id}")
+    public Result queryOrder(@PathVariable("id") Long orderId) {
+        return voucherOrderService.queryOrder(orderId);
     }
 
     /**

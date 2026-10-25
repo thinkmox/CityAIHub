@@ -29,7 +29,8 @@ spring:
           host: ${SPRING_AI_MILVUS_HOST:localhost}
           port: ${SPRING_AI_MILVUS_PORT:19530}
   redis:
-    password: 123456
+    # 默认无密码（本机开发 Redis 未设认证）；有密码的环境用环境变量覆盖
+    password: ${SPRING_DATA_REDIS_PASSWORD:}
     host: localhost
     port: 6379
     lettuce:
@@ -54,6 +55,10 @@ rocketmq:
   name-server: localhost:9876
   producer:
     group: hmdp-producer-group
+
+seckill:
+  # 下单未支付自动关单秒数，演示"下单不支付 -> 30 秒后订单自动关闭 + 库存回补"
+  close-seconds: ${SECKILL_CLOSE_SECONDS:30}
 
 ai:
   agent:

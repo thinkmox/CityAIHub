@@ -18,5 +18,11 @@ export const voucherApi = {
       url: `/voucher-order/seckill/${voucherId}`,
       method: 'post'
     });
+  },
+  getOrder(orderId) {
+    return request({
+      url: `/voucher-order/${orderId}`,
+      method: 'get'
+    });
   }
 };
