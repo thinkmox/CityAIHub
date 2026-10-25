@@ -1,18 +1,54 @@
 <template>
   <div class="page-shell">
-    <div class="page-container detail-page" v-if="detail">
+    <div class="page-container detail-page">
       <div class="detail-top-bar">
         <el-button circle @click="router.back()">
           <el-icon><ArrowLeft /></el-icon>
         </el-button>
         <div class="right-actions">
-          <el-button round @click="toggleFavorite">
-            {{ userStore.isFavorite(detail.id) ? '已收藏' : '收藏' }}
+          <el-button round :disabled="!detail" @click="toggleFavorite">
+            {{ detail && userStore.isFavorite(detail.id) ? '已收藏' : '收藏' }}
           </el-button>
-          <el-button type="primary" round @click="askAiForShop">AI推荐菜品</el-button>
+          <el-button type="primary" round :disabled="!detail" @click="askAiForShop">AI推荐菜品</el-button>
         </div>
       </div>
 
+      <template v-if="!detail">
+        <div class="detail-skeleton">
+        <section class="card-panel hero skeleton-hero">
+          <el-skeleton animated class="hero-skeleton-image" />
+          <div class="hero-skeleton-info">
+            <el-skeleton animated :rows="1" class="skeleton-title" />
+            <el-skeleton animated :rows="2" />
+            <el-skeleton animated :rows="4" />
+          </div>
+        </section>
+
+        <section class="content-grid">
+          <article class="card-panel dishes-panel">
+            <el-skeleton animated :rows="1" class="skeleton-section-head" />
+            <div class="skeleton-dish" v-for="index in 3" :key="index">
+              <el-skeleton animated class="skeleton-dish-image" variant="image" />
+              <el-skeleton animated :rows="3" class="skeleton-dish-text" />
+            </div>
+          </article>
+
+          <article class="card-panel offer-panel">
+            <el-skeleton animated :rows="1" class="skeleton-section-head" />
+            <el-skeleton animated :rows="3" class="skeleton-offer" />
+            <el-skeleton animated :rows="3" />
+          </article>
+        </section>
+
+        <section class="card-panel comments-panel">
+          <el-skeleton animated :rows="1" class="skeleton-section-head" />
+          <el-skeleton animated :rows="2" class="skeleton-comment" />
+          <el-skeleton animated :rows="2" />
+        </section>
+      </div>
+      </template>
+
+      <template v-else>
       <section class="hero card-panel">
         <el-carousel height="300px">
           <el-carousel-item v-for="image in carouselImages" :key="image">
@@ -104,7 +140,10 @@
 
           <div v-if="latestOrderId" class="payment-box">
             <strong>当前订单：{{ latestOrderId }}</strong>
-            <span class="order-status-text">{{ orderReady ? '订单已落库，可继续支付' : '订单创建中，请稍候后再支付' }}</span>
+            <span class="order-status-text">
+              {{ orderStatusText }}
+              <template v-if="latestOrderPayTime">｜ 支付时间：{{ formatDateTime(latestOrderPayTime) }}</template>
+            </span>
             <div class="payment-actions">
               <el-button size="small" :loading="checkingOrder" @click="checkPaymentStatus">查状态</el-button>
               <el-button size="small" :disabled="!orderReady" :loading="paying" @click="simulatePayment">模拟支付</el-button>
@@ -122,6 +161,7 @@
         </div>
         <CommentItem v-for="comment in detail.comments" :key="comment.id" :comment="comment" />
       </section>
+      </template>
     </div>
   </div>
 </template>
@@ -146,6 +186,8 @@ const detail = ref(null);
 const vouchers = ref([]);
 const latestOrderId = ref(null);
 const latestOrderMeta = ref(null);
+const latestOrderStatus = ref(null);
+const latestOrderPayTime = ref(null);
 const usedRealComments = ref(false);
 const usedAiInsight = ref(false);
 const orderReady = ref(false);
@@ -161,6 +203,13 @@ const carouselImages = computed(() => {
     .slice(0, 3);
 });
 
+const orderStatusText = computed(() => {
+  if (latestOrderStatus.value == null) {
+    return orderReady.value ? '订单已落库，可继续支付' : '订单创建中，请稍候后再支付';
+  }
+  return `订单状态：${formatOrderStatus(latestOrderStatus.value)}`;
+});
+
 const dishTip = computed(() => (usedAiInsight.value ? '优先展示 AI 店铺分析得到的招牌菜结果' : '当前后端暂无菜品接口，这里展示本地演示数据'));
 const commentTip = computed(() => (usedRealComments.value ? '优先展示真实探店笔记内容作为门店评论' : '当前后端评论接口未实现，这里展示 mock 评论'));
 
@@ -169,28 +218,39 @@ onMounted(loadDetail);
 async function loadDetail() {
   try {
     const shopDetail = await shopApi.getDetail(route.params.id);
-    const [voucherList, insight, shopBlogs] = await Promise.all([
+    // AI 店铺分析要调大模型，耗时可达数十秒；改为后台加载，骨架屏只等核心数据
+    const insightPromise = aiApi.analyzeShop(route.params.id).catch(() => null);
+    const [voucherList, shopBlogs] = await Promise.all([
       voucherApi.listByShop(route.params.id).catch(() => []),
-      aiApi.analyzeShop(route.params.id).catch(() => null),
       loadShopBlogs(route.params.id)
     ]);
 
-    detail.value = mergeDetail(shopDetail, insight, shopBlogs);
+    detail.value = mergeDetail(shopDetail, null, shopBlogs);
     vouchers.value = voucherList;
     aiStore.setCurrentShop(detail.value);
+    applyInsightWhenReady(insightPromise, shopBlogs);
     const latestOrder = findLatestOrder(detail.value.id);
     latestOrderId.value = latestOrder?.orderId || null;
     latestOrderMeta.value = latestOrder || null;
+    latestOrderStatus.value = null;
+    latestOrderPayTime.value = null;
     if (latestOrderId.value) {
       const shouldWaitAsync = isAsyncPendingOrder(latestOrderMeta.value);
       orderReady.value = !shouldWaitAsync;
       if (shouldWaitAsync) {
         await ensureOrderReady(latestOrderId.value, false);
       }
+      await syncLatestOrderFromServer().catch(() => {});
     }
   } catch (error) {
     ElMessage.error(error?.message || '加载商家详情失败');
   }
+}
+
+async function applyInsightWhenReady(insightPromise, shopBlogs) {
+  const insight = await insightPromise;
+  if (!insight || !detail.value) return;
+  detail.value = mergeDetail(detail.value, insight, shopBlogs);
 }
 
 async function loadShopBlogs(shopId) {
@@ -368,6 +428,20 @@ async function submitVoucherOrder(voucher) {
   }
 }
 
+async function syncLatestOrderFromServer() {
+  if (!latestOrderId.value) return null;
+  const order = await voucherApi.getOrder(latestOrderId.value);
+  const status = Number(order?.status);
+  const payTime = order?.payTime || null;
+  latestOrderStatus.value = status;
+  latestOrderPayTime.value = payTime;
+  userStore.updateOrder(latestOrderId.value, { status, payTime });
+  if (latestOrderMeta.value && String(latestOrderMeta.value.orderId) === String(latestOrderId.value)) {
+    latestOrderMeta.value = { ...latestOrderMeta.value, status };
+  }
+  return status;
+}
+
 async function buyVoucher(voucher) {
   if (!userStore.isLoggedIn) {
     userStore.openLoginDialog();
@@ -385,6 +459,8 @@ async function buyVoucher(voucher) {
       status: 1
     };
     orderReady.value = true;
+    latestOrderStatus.value = 1;
+    latestOrderPayTime.value = null;
     userStore.recordOrder({
       orderId: latestOrderId.value,
       shopId: detail.value.id,
@@ -398,6 +474,7 @@ async function buyVoucher(voucher) {
       status: 1
     });
     ElMessage.success(`普通券下单成功，订单ID：${latestOrderId.value}，可以直接支付`);
+    await syncLatestOrderFromServer().catch(() => {});
   } catch (error) {
     ElMessage.error(error?.message || '普通券购买失败');
   } finally {
@@ -422,6 +499,8 @@ async function seckillVoucher(voucher) {
       status: 1
     };
     orderReady.value = false;
+    latestOrderStatus.value = null;
+    latestOrderPayTime.value = null;
     userStore.recordOrder({
       orderId: latestOrderId.value,
       shopId: detail.value.id,
@@ -436,6 +515,7 @@ async function seckillVoucher(voucher) {
     });
     ElMessage.success(`抢券成功，订单ID：${latestOrderId.value}，正在等待订单落库`);
     await ensureOrderReady(latestOrderId.value, true);
+    await syncLatestOrderFromServer().catch(() => {});
   } catch (error) {
     ElMessage.error(error?.message || '抢券失败');
   } finally {
@@ -487,14 +567,7 @@ async function checkPaymentStatus() {
       ? await ensureOrderReady(latestOrderId.value, false)
       : true;
     if (!ready) return;
-    const status = await paymentApi.status(latestOrderId.value);
-    userStore.updateOrder(latestOrderId.value, { status: Number(status) });
-    if (latestOrderMeta.value) {
-      latestOrderMeta.value = {
-        ...latestOrderMeta.value,
-        status: Number(status)
-      };
-    }
+    const status = await syncLatestOrderFromServer();
     ElMessage.success(`当前订单状态：${formatOrderStatus(status)}`);
   } catch (error) {
     ElMessage.error(error?.message || '查询状态失败');
@@ -520,6 +593,7 @@ async function simulatePayment() {
       };
     }
     ElMessage.success(typeof result === 'string' ? result : '模拟支付成功');
+    await syncLatestOrderFromServer().catch(() => {});
   } catch (error) {
     ElMessage.error(error?.message || '模拟支付失败');
   } finally {
@@ -546,6 +620,7 @@ async function openPayUrl(type) {
       };
     }
     ElMessage.success(result?.payUrl ? `支付链接：${result.payUrl}` : '支付链接已生成');
+    await syncLatestOrderFromServer().catch(() => {});
   } catch (error) {
     ElMessage.error(error?.message || '创建支付单失败');
   } finally {
@@ -563,11 +638,19 @@ function formatOrderStatus(status) {
     case 1: return '待支付';
     case 2: return '已支付';
     case 3: return '已核销';
-    case 4: return '已取消';
+    case 4: return '已关闭';
     case 5: return '退款中';
     case 6: return '已退款';
     default: return '未知状态';
   }
+}
+
+function formatDateTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const pad = (num) => String(num).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function wait(duration) {
@@ -577,6 +660,46 @@ function wait(duration) {
 
 <style scoped lang="scss">
 .detail-page { padding-top: 18px; }
+.detail-skeleton {
+  display: grid;
+  gap: 18px;
+}
+.skeleton-hero {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 18px;
+  padding: 18px;
+}
+.hero-skeleton-image {
+  height: 300px;
+  display: block;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #fff4eb;
+}
+.hero-skeleton-info {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+.skeleton-title { height: 32px; }
+.skeleton-section-head { height: 40px; margin-bottom: 14px; }
+.skeleton-dish {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #fffaf7;
+}
+.skeleton-dish + .skeleton-dish { margin-top: 14px; }
+.skeleton-dish-image {
+  width: 100%;
+  height: 88px;
+  border-radius: 10px;
+}
+.skeleton-offer { margin-bottom: 12px; }
+.skeleton-comment { margin-bottom: 12px; }
 .detail-top-bar {
   display: flex;
   justify-content: space-between;
@@ -732,6 +855,8 @@ function wait(duration) {
   .right-actions { width: 100%; flex-wrap: wrap; }
   .hero-info h1 { font-size: 24px; }
   .dish-item { grid-template-columns: 1fr; }
+  .skeleton-hero { grid-template-columns: 1fr; }
+  .skeleton-dish { grid-template-columns: 1fr; }
 }
 </style>
 
