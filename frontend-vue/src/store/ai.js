@@ -17,8 +17,14 @@ function createWelcomeMessage() {
   return {
     id: Date.now(),
     role: 'assistant',
-    content: DEFAULT_WELCOME_CONTENT
+    content: DEFAULT_WELCOME_CONTENT,
+    status: 'done'
   };
+}
+
+// 兼容 localStorage 旧数据：无 status 的历史消息一律视为已完成
+function resolveMessageStatus(message) {
+  return ['waiting', 'streaming', 'done', 'error'].includes(message?.status) ? message.status : 'done';
 }
 
 function loadPersistedState() {
@@ -49,6 +55,7 @@ function buildPrompt(message, currentShop) {
 
 function toRecommendCards(items = []) {
   return items.map((item) => ({
+    shopId: item.shopId || null,
     name: item.shopName || `店铺 ${item.shopId}`,
     score: item.rating || item.score || '暂无评分',
     price: item.avgPrice || 0,
@@ -115,7 +122,8 @@ function normalizeMessages(messages = []) {
       id: Number(item.id) || Date.now() + Math.random(),
       role: item.role === 'assistant' ? 'assistant' : 'user',
       content: item.content || '',
-      createdTime: item.createdTime
+      createdTime: item.createdTime,
+      status: resolveMessageStatus(item)
     }));
   return list.length ? list : [createWelcomeMessage()];
 }
@@ -135,6 +143,9 @@ export const useAiStore = defineStore('ai', {
       drawerVisible: false,
       currentShopContext: null,
       pending: false,
+      // 运行时流式控制（不持久化）：停止生成用
+      activeAbortController: null,
+      stopRequested: false,
       conversationId: persisted?.conversationId || null,
       conversations: [],
       history: persisted?.history?.length ? persisted.history : [createWelcomeMessage()],
@@ -171,9 +182,24 @@ export const useAiStore = defineStore('ai', {
       this.history.push(message);
       this.syncState();
     },
-    updateMessageContent(messageId, content) {
-      this.history = this.history.map((item) => (item.id === messageId ? { ...item, content } : item));
+    patchMessage(messageId, patch) {
+      this.history = this.history.map((item) => (item.id === messageId ? { ...item, ...patch } : item));
       this.syncState();
+    },
+    updateMessageContent(messageId, content) {
+      this.patchMessage(messageId, { content });
+    },
+    /**
+     * 中断当前流式/轮询等待，把已生成内容落为最终消息。
+     * 流式：abort 触发 replyPromise 用已收 buffer 立即 resolve（不等 75s 超时）。
+     * 轮询：waitAssistantByPolling 每轮检查 stopRequested，直接落袋返回。
+     */
+    stopGeneration() {
+      if (!this.pending) {
+        return;
+      }
+      this.stopRequested = true;
+      this.activeAbortController?.abort();
     },
     replaceLoadingMessage(messageId, message) {
       this.history = this.history.filter((item) => item.id !== messageId);
@@ -276,9 +302,37 @@ export const useAiStore = defineStore('ai', {
     async refreshConversationList() {
       await this.loadConversations();
     },
+    /**
+     * 重试失败/降级的回答：移除该条 assistant 消息，重新发送其上方最近一条用户消息。
+     */
+    async retryFromMessage(messageId) {
+      if (this.pending) {
+        return;
+      }
+      const index = this.history.findIndex((item) => item.id === messageId);
+      if (index < 0) {
+        return;
+      }
+      const lastUser = [...this.history.slice(0, index)].reverse().find((item) => item.role === 'user');
+      if (!lastUser) {
+        return;
+      }
+      this.history = this.history.slice(0, index);
+      this.syncState();
+      await this.sendMessage(lastUser.content);
+    },
     async sendQuickScene(scene) {
       const action = scene?.trim();
       if (!action) {
+        return;
+      }
+      if (this.pending) {
+        // 不再静默忽略：让用户明确知道上一条还在生成
+        this.pushMessage({
+          id: Date.now(),
+          role: 'assistant',
+          content: '上一条回复还在生成中，等它结束后再试快捷指令吧。'
+        });
         return;
       }
       if (action === '推荐附近美食') {
@@ -307,19 +361,21 @@ export const useAiStore = defineStore('ai', {
       const finalQuery = query?.trim() || `${userStore.city}附近美食推荐`;
       const loadingId = Date.now() + 1;
       this.pending = true;
-      this.pushMessage({ id: Date.now(), role: 'user', content: finalQuery });
-      this.pushMessage({ id: loadingId, role: 'assistant', content: '正在为你检索附近值得去的店铺...' });
+      this.stopRequested = false;
+      this.pushMessage({ id: Date.now(), role: 'user', content: finalQuery, status: 'done' });
+      this.pushMessage({ id: loadingId, role: 'assistant', content: '正在为你检索附近值得去的店铺...', status: 'waiting' });
 
       try {
         await wait(AI_POLL_INTERVAL_MS);
-        const result = await aiApi.recommend({ query: finalQuery, topK: 3 });
+        const result = await aiApi.recommend({ query: finalQuery, topK: 3, city: userStore.city });
         this.mode = 'backend';
         const content = [result?.summary, result?.missingInfoNotice].filter(Boolean).join('\n\n') || 'AI 已返回推荐结果。';
         this.replaceLoadingMessage(loadingId, {
           id: Date.now() + 2,
           role: 'assistant',
           content,
-          cards: toRecommendCards(result?.items || [])
+          cards: toRecommendCards(result?.items || []),
+          status: 'done'
         });
       } catch (error) {
         if (!shouldFallbackToMock(error)) {
@@ -327,7 +383,8 @@ export const useAiStore = defineStore('ai', {
           this.replaceLoadingMessage(loadingId, {
             id: Date.now() + 2,
             role: 'assistant',
-            content: extractErrorMessage(error)
+            content: extractErrorMessage(error),
+            status: 'error'
           });
         } else {
           const fallback = buildAiResponse(finalQuery, this.currentShopContext);
@@ -335,12 +392,15 @@ export const useAiStore = defineStore('ai', {
           this.replaceLoadingMessage(loadingId, {
             id: Date.now() + 2,
             role: 'assistant',
-            content: `${fallback.content}\n\n（提示：推荐接口暂不可用，已切换到降级回答）`,
-            cards: fallback.cards || []
+            content: fallback.content,
+            cards: fallback.cards || [],
+            status: 'error',
+            degraded: true
           });
         }
       } finally {
         this.pending = false;
+        this.stopRequested = false;
         this.syncState();
       }
     },
@@ -354,9 +414,10 @@ export const useAiStore = defineStore('ai', {
 
       const loadingId = Date.now() + 1;
       this.pending = true;
+      this.stopRequested = false;
       this.setCurrentShop(shop);
-      this.pushMessage({ id: Date.now(), role: 'user', content: `这家店什么菜好吃（${shop.name}）` });
-      this.pushMessage({ id: loadingId, role: 'assistant', content: '正在结合当前店铺信息生成推荐...' });
+      this.pushMessage({ id: Date.now(), role: 'user', content: `这家店什么菜好吃（${shop.name}）`, status: 'done' });
+      this.pushMessage({ id: loadingId, role: 'assistant', content: '正在结合当前店铺信息生成推荐...', status: 'waiting' });
 
       try {
         await wait(1200);
@@ -365,7 +426,8 @@ export const useAiStore = defineStore('ai', {
         this.replaceLoadingMessage(loadingId, {
           id: Date.now() + 2,
           role: 'assistant',
-          content: buildInsightReply(shop, insight)
+          content: buildInsightReply(shop, insight),
+          status: 'done'
         });
       } catch (error) {
         if (!shouldFallbackToMock(error)) {
@@ -373,7 +435,8 @@ export const useAiStore = defineStore('ai', {
           this.replaceLoadingMessage(loadingId, {
             id: Date.now() + 2,
             role: 'assistant',
-            content: extractErrorMessage(error)
+            content: extractErrorMessage(error),
+            status: 'error'
           });
         } else {
           const fallback = buildAiResponse('这家店什么菜好吃', shop);
@@ -381,12 +444,15 @@ export const useAiStore = defineStore('ai', {
           this.replaceLoadingMessage(loadingId, {
             id: Date.now() + 2,
             role: 'assistant',
-            content: `${fallback.content}\n\n（提示：店铺分析接口暂不可用，已切换到降级回答）`,
-            cards: fallback.cards || []
+            content: fallback.content,
+            cards: fallback.cards || [],
+            status: 'error',
+            degraded: true
           });
         }
       } finally {
         this.pending = false;
+        this.stopRequested = false;
         this.syncState();
       }
     },
@@ -400,15 +466,16 @@ export const useAiStore = defineStore('ai', {
       }
 
       this.pending = true;
-      this.pushMessage({ id: Date.now(), role: 'user', content: message });
+      this.stopRequested = false;
+      this.pushMessage({ id: Date.now(), role: 'user', content: message, status: 'done' });
 
       const loadingId = Date.now() + 1;
-      this.pushMessage({ id: loadingId, role: 'assistant', content: '正在思考中，请稍候...' });
+      this.pushMessage({ id: loadingId, role: 'assistant', content: '正在思考中，请稍候...', status: 'waiting' });
 
       try {
         await wait(1200);
         const reply = await this.askBackend(message, extra.currentShop || this.currentShopContext, loadingId);
-        this.replaceLoadingMessage(loadingId, reply);
+        this.replaceLoadingMessage(loadingId, { ...reply, status: 'done' });
         await this.refreshConversationList();
       } catch (error) {
         if (!shouldFallbackToMock(error)) {
@@ -416,7 +483,8 @@ export const useAiStore = defineStore('ai', {
           this.replaceLoadingMessage(loadingId, {
             id: Date.now() + 2,
             role: 'assistant',
-            content: extractErrorMessage(error)
+            content: extractErrorMessage(error),
+            status: 'error'
           });
         } else {
           this.mode = 'mock';
@@ -424,12 +492,16 @@ export const useAiStore = defineStore('ai', {
           this.replaceLoadingMessage(loadingId, {
             id: Date.now() + 2,
             role: 'assistant',
-            content: `${fallback.content}\n\n（提示：后端 AI 当前不可用，已切换到降级回答）`,
-            cards: fallback.cards || []
+            content: fallback.content,
+            cards: fallback.cards || [],
+            status: 'error',
+            degraded: true
           });
         }
       } finally {
         this.pending = false;
+        this.stopRequested = false;
+        this.activeAbortController = null;
         this.syncState();
       }
     },
@@ -456,7 +528,16 @@ export const useAiStore = defineStore('ai', {
       }
     },
     async askBackendByStream({ conversationId, prompt, lastAssistantId, loadingId }) {
+      // 用户在 sendMessage 的 1.2s 预等待窗口内已点过停止：直接落袋，不再发起流式
+      if (this.stopRequested) {
+        return {
+          id: Date.now() + 2,
+          role: 'assistant',
+          content: '（已停止生成，本次未收到内容）'
+        };
+      }
       const abortController = new AbortController();
+      this.activeAbortController = abortController;
       let chatSent = false;
 
       try {
@@ -465,6 +546,25 @@ export const useAiStore = defineStore('ai', {
           let streamingStarted = false;
           let streamingBuffer = '';
 
+          const finish = (settle) => {
+            if (!resolved) {
+              resolved = true;
+              settle();
+            }
+          };
+
+          // stopGeneration() 触发的 abort：把已收内容立即落袋（正常完成后的清理 abort 不走这里）
+          abortController.signal.addEventListener('abort', () => {
+            if (!this.stopRequested || resolved) {
+              return;
+            }
+            finish(() => resolve({
+              id: Date.now() + 2,
+              role: 'assistant',
+              content: streamingBuffer ? `${streamingBuffer}\n\n（已停止生成）` : '（已停止生成，本次未收到内容）'
+            }));
+          });
+
           aiApi.streamConversation(conversationId, {
             signal: abortController.signal,
             onEvent: (event) => {
@@ -472,7 +572,7 @@ export const useAiStore = defineStore('ai', {
               if (event.event === 'status') {
                 if (!streamingStarted) {
                   const detail = payload.detail || payload.status || 'AI 正在处理中...';
-                  this.updateMessageContent(loadingId, `正在思考中，请稍候...\n${detail}`);
+                  this.patchMessage(loadingId, { content: `正在思考中，请稍候...\n${detail}`, status: 'waiting' });
                 }
                 return;
               }
@@ -480,17 +580,21 @@ export const useAiStore = defineStore('ai', {
               if (event.event === 'answer_delta') {
                 streamingStarted = true;
                 streamingBuffer += payload.delta || '';
-                this.updateMessageContent(loadingId, streamingBuffer || 'AI 正在输出中...');
+                this.patchMessage(loadingId, {
+                  content: streamingBuffer || 'AI 正在输出中...',
+                  status: 'streaming'
+                });
                 return;
               }
 
               if (event.event === 'answer_done' && !resolved) {
-                resolved = true;
-                abortController.abort();
-                resolve({
-                  id: Number(payload.messageId) || Date.now() + 2,
-                  role: 'assistant',
-                  content: payload.content || streamingBuffer || 'AI 已返回结果，但内容为空。'
+                finish(() => {
+                  abortController.abort();
+                  resolve({
+                    id: Number(payload.messageId) || Date.now() + 2,
+                    role: 'assistant',
+                    content: payload.content || streamingBuffer || 'AI 已返回结果，但内容为空。'
+                  });
                 });
                 return;
               }
@@ -498,27 +602,28 @@ export const useAiStore = defineStore('ai', {
               if (event.event === 'message') {
                 const assistantId = Number(payload.id) || 0;
                 if (payload.role === 'assistant' && assistantId > lastAssistantId && !resolved && !streamingStarted) {
-                  resolved = true;
-                  abortController.abort();
-                  resolve({
-                    id: assistantId || Date.now() + 2,
-                    role: 'assistant',
-                    content: payload.content || 'AI 已返回结果，但内容为空。'
+                  finish(() => {
+                    abortController.abort();
+                    resolve({
+                      id: assistantId || Date.now() + 2,
+                      role: 'assistant',
+                      content: payload.content || 'AI 已返回结果，但内容为空。'
+                    });
                   });
                 }
                 return;
               }
 
               if (event.event === 'error' && !resolved) {
-                resolved = true;
-                abortController.abort();
-                reject(new Error(payload.detail || 'AI 流式处理失败'));
+                finish(() => {
+                  abortController.abort();
+                  reject(new Error(payload.detail || 'AI 流式处理失败'));
+                });
               }
             }
           }).catch((error) => {
             if (!resolved && error?.name !== 'AbortError') {
-              resolved = true;
-              reject(error);
+              finish(() => reject(error));
             }
           });
         });
@@ -537,6 +642,7 @@ export const useAiStore = defineStore('ai', {
         throw error;
       } finally {
         abortController.abort();
+        this.activeAbortController = null;
       }
     },
     async waitAssistantByPolling({ conversationId, prompt, lastAssistantId, loadingId, shouldSend = true }) {
@@ -545,7 +651,17 @@ export const useAiStore = defineStore('ai', {
       }
 
       for (let attempt = 0; attempt < AI_POLL_ATTEMPTS; attempt += 1) {
-        this.updateMessageContent(loadingId, `正在思考中，请稍候...\n已切换到轮询模式（第 ${attempt + 1} 次检查）`);
+        if (this.stopRequested) {
+          return {
+            id: Date.now() + 2,
+            role: 'assistant',
+            content: '（已停止生成，未等到 AI 回复）'
+          };
+        }
+        this.patchMessage(loadingId, {
+          content: `正在思考中，请稍候...\n已切换到轮询模式（第 ${attempt + 1} 次检查）`,
+          status: 'waiting'
+        });
         await wait(1200);
         const messages = await aiApi.getMessages(conversationId);
         const latestAssistant = [...messages]

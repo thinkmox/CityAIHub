@@ -203,7 +203,10 @@ async function loadMore() {
 async function loadHotBlogs() {
   try {
     const list = await blogApi.getHot(1);
-    hotBlogs.value = (list || []).map(normalizeBlog);
+    // 热榜接口可能返回重复 blog，按 id 去重（同 ShopDetailPage uniqueMap 模式）
+    const uniqueMap = new Map();
+    (list || []).forEach((blog) => uniqueMap.set(blog.id, blog));
+    hotBlogs.value = [...uniqueMap.values()].map(normalizeBlog);
   } catch {
     hotBlogs.value = [];
   }

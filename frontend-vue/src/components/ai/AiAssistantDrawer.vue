@@ -6,59 +6,58 @@
 
   <el-drawer
     v-model="aiStore.drawerVisible"
-    title="AI美食助手"
-    size="420px"
+    size="440px"
     class="assistant-drawer"
     append-to-body
   >
+    <template #header>
+      <div class="drawer-header">
+        <span class="drawer-logo"><el-icon><MagicStick /></el-icon></span>
+        <strong>AI美食助手</strong>
+        <div class="drawer-header-actions">
+          <button title="新建会话" :disabled="aiStore.pending" @click="aiStore.startNewConversation()">
+            <el-icon><Plus /></el-icon>
+          </button>
+          <button title="清空当前窗口（历史会话保留）" :disabled="aiStore.pending" @click="aiStore.clearHistory()">
+            <el-icon><Delete /></el-icon>
+          </button>
+        </div>
+      </div>
+    </template>
+
     <div class="drawer-content">
       <AiConversationPanel compact />
 
-      <div class="quick-actions">
-        <el-button
-          v-for="action in quickScenes"
-          :key="action"
-          round
-          @click="handleQuickAsk(action)"
-        >
-          {{ action }}
-        </el-button>
-      </div>
+      <AiQuickScenes variant="chip" @ask="handleQuickAsk" />
 
-      <div class="message-list">
-        <AiBubble v-for="message in aiStore.history" :key="message.id" :message="message" />
-      </div>
-
-      <div class="bottom-bar">
-        <el-input
-          v-model="inputValue"
-          type="textarea"
-          :autosize="{ minRows: 2, maxRows: 4 }"
-          resize="none"
-          placeholder="输入你的美食问题，回车发送"
-          @keydown.enter.prevent="submitMessage"
+      <div class="message-list ai-message-list">
+        <AiBubble
+          v-for="message in aiStore.history"
+          :key="message.id"
+          :message="message"
+          @retry="aiStore.retryFromMessage"
         />
-        <div class="actions">
-          <el-button @click="aiStore.clearHistory()">清空窗口</el-button>
-          <el-button type="primary" :loading="aiStore.pending" @click="submitMessage">
-            发送
-          </el-button>
-        </div>
       </div>
+
+      <AiEditor
+        placeholder="输入你的美食问题，回车发送"
+        :autosize="{ minRows: 2, maxRows: 4 }"
+        @ask="handleQuickAsk"
+      />
     </div>
   </el-drawer>
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
-import { MagicStick } from '@element-plus/icons-vue';
+import { watch } from 'vue';
+import { Delete, MagicStick, Plus } from '@element-plus/icons-vue';
 import AiBubble from '@/components/ai/AiBubble.vue';
 import AiConversationPanel from '@/components/ai/AiConversationPanel.vue';
-import { quickScenes } from '@/mock/data';
+import AiQuickScenes from '@/components/ai/AiQuickScenes.vue';
+import AiEditor from '@/components/ai/AiEditor.vue';
 import { useAiStore } from '@/store/ai';
 
 const aiStore = useAiStore();
-const inputValue = ref('');
 
 watch(
   () => aiStore.drawerVisible,
@@ -68,15 +67,6 @@ watch(
     }
   }
 );
-
-async function submitMessage() {
-  const content = inputValue.value.trim();
-  if (!content) {
-    return;
-  }
-  inputValue.value = '';
-  await aiStore.sendMessage(content);
-}
 
 async function handleQuickAsk(action) {
   await aiStore.sendQuickScene(action);
@@ -94,10 +84,62 @@ async function handleQuickAsk(action) {
   gap: 8px;
   padding: 12px 16px;
   color: #fff;
-  background: linear-gradient(135deg, #ff6700 0%, #ff914d 100%);
+  background: var(--ai-gradient);
   border-radius: 999px;
   box-shadow: 0 10px 20px rgba(255, 103, 0, 0.24);
   cursor: pointer;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #fff;
+
+  strong {
+    font-size: 15px;
+  }
+}
+
+.drawer-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ai-avatar-size);
+  height: var(--ai-avatar-size);
+  color: #fff;
+  font-size: 17px;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 50%;
+}
+
+.drawer-header-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    color: #fff;
+    font-size: 15px;
+    background: rgba(255, 255, 255, 0.18);
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.32);
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+  }
 }
 
 .drawer-content {
@@ -107,29 +149,10 @@ async function handleQuickAsk(action) {
   height: 100%;
 }
 
-.quick-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
 .message-list {
   min-height: 0;
-  padding: 6px;
+  padding: 4px 2px;
   overflow-y: auto;
-  background: #fafafa;
-  border-radius: 12px;
-}
-
-.bottom-bar {
-  display: grid;
-  gap: 12px;
-}
-
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
 }
 
 @media (max-width: 767px) {
@@ -138,5 +161,24 @@ async function handleQuickAsk(action) {
     bottom: 90px;
     padding: 12px;
   }
+}
+</style>
+
+<style lang="scss">
+/* 抽屉 append-to-body 后 teleport 到组件树外，头部/体样式需非 scoped 全局类限定 */
+.assistant-drawer .el-drawer__header {
+  margin-bottom: 0;
+  padding: 14px 16px;
+  color: #fff;
+  background: var(--ai-gradient);
+}
+
+.assistant-drawer .el-drawer__close-btn {
+  color: #fff;
+}
+
+.assistant-drawer .el-drawer__body {
+  padding: 14px;
+  background: var(--ai-surface);
 }
 </style>

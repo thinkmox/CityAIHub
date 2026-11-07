@@ -4,6 +4,10 @@ function buildApiPath(path) {
   return import.meta.env.DEV ? `/api${path}` : path;
 }
 
+// 会触发大模型调用的接口耗时普遍超过全局 8s 默认值，单独放宽到 90s
+// （后端流式回复上限 75s，取 90s 保证能等到完整回答）
+const AI_LLM_TIMEOUT_MS = 90000;
+
 function parseSseBlock(block) {
   const lines = block.split(/\r?\n/);
   let event = 'message';
@@ -59,20 +63,23 @@ export const aiApi = {
     return request({
       url: '/ai/agent/chat',
       method: 'post',
-      data
+      data,
+      timeout: AI_LLM_TIMEOUT_MS
     });
   },
   recommend(data) {
     return request({
       url: '/ai/agent/recommend',
       method: 'post',
-      data
+      data,
+      timeout: AI_LLM_TIMEOUT_MS
     });
   },
   analyzeShop(shopId) {
     return request({
       url: `/ai/agent/analyze/shop/${shopId}`,
-      method: 'get'
+      method: 'get',
+      timeout: AI_LLM_TIMEOUT_MS
     });
   },
   async streamConversation(conversationId, { signal, onEvent } = {}) {
