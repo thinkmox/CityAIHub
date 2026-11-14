@@ -27,6 +27,9 @@ public class DbConversationMemoryService implements ConversationMemoryService {
 
     private static final int ACTIVE_STATUS = 1;
 
+    /** 会话标题取首条用户消息前 12 字 */
+    private static final int TITLE_MAX_LEN = 12;
+
     private final AiConversationService conversationService;
 
     private final AiMessageService messageService;
@@ -67,11 +70,16 @@ public class DbConversationMemoryService implements ConversationMemoryService {
     @Override
     @Transactional
     public void updateConversation(Long conversationId, String scene, String latestPrompt) {
+        AiConversation existing = conversationService.getById(conversationId);
+        if (existing == null) {
+            return;
+        }
         AiConversation update = new AiConversation()
                 .setId(conversationId)
                 .setScene(scene)
                 .setUpdateTime(LocalDateTime.now());
-        if (StringUtils.hasText(latestPrompt)) {
+        // 标题只取首条用户消息生成一次，已有非默认标题不被后续消息覆盖
+        if (StringUtils.hasText(latestPrompt) && isDefaultTitle(existing.getTitle())) {
             update.setTitle(buildTitle(latestPrompt));
         }
         conversationService.updateById(update);
@@ -192,11 +200,16 @@ public class DbConversationMemoryService implements ConversationMemoryService {
         }
     }
 
+    /** 默认标题（前端/后端约定的"新会话"或空）才允许被首条用户消息改写 */
+    private boolean isDefaultTitle(String title) {
+        return !StringUtils.hasText(title) || "新会话".equals(title.trim());
+    }
+
     private String buildTitle(String prompt) {
         if (!StringUtils.hasText(prompt)) {
             return "新会话";
         }
         String normalized = prompt.trim().replaceAll("\\s+", " ");
-        return normalized.length() > 32 ? normalized.substring(0, 32) : normalized;
+        return normalized.length() > TITLE_MAX_LEN ? normalized.substring(0, TITLE_MAX_LEN) : normalized;
     }
 }
