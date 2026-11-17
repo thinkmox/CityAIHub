@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hmdp.ai.agent.prompt.AgentLoopPromptProvider;
 import com.hmdp.ai.config.AiAgentProperties;
+import com.hmdp.ai.observability.AiCallRecord;
+import com.hmdp.ai.observability.AiCallStatsRecorder;
 import com.hmdp.component.AgentLoopObserver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -37,12 +39,37 @@ public class ManualToolAgentLoopExecutor {
     private final AgentLoopPromptProvider promptProvider;
     private final AiAgentProperties aiAgentProperties;
     private final ObjectMapper objectMapper;
+    private final AiCallStatsRecorder aiCallStatsRecorder;
 
     public AgentLoopExecution execute(AgentLoopRequest request, List<ToolExecutionLog> toolLogs) {
         return execute(request, toolLogs, AgentLoopObserver.noop());
     }
 
     public AgentLoopExecution execute(AgentLoopRequest request, List<ToolExecutionLog> toolLogs, AgentLoopObserver observer) {
+        // 可观测：包装总耗时、每跳耗时与 token 统计
+        long execStart = System.currentTimeMillis();
+        List<Long> hopDurationsMs = new ArrayList<>();
+        long[] promptTokens = {0L};
+        long[] completionTokens = {0L};
+        AgentLoopExecution execution = doExecute(request, toolLogs, observer, hopDurationsMs, promptTokens, completionTokens);
+        AiCallRecord record = new AiCallRecord();
+        record.setRequestType(request == null ? null : request.getRequestType());
+        record.setStartEpochMs(execStart);
+        record.setDurationMs(System.currentTimeMillis() - execStart);
+        record.setTotalSteps(execution.getTotalSteps());
+        record.setHopDurationsMs(hopDurationsMs);
+        record.setPromptTokens(promptTokens[0]);
+        record.setCompletionTokens(completionTokens[0]);
+        record.setTotalTokens(promptTokens[0] + completionTokens[0]);
+        record.setTerminatedByTool(execution.isTerminatedByTool());
+        record.setDegraded(execution.getStatus() != AgentLoopStatus.FINISHED);
+        record.setErrorMessage(execution.getErrorMessage());
+        aiCallStatsRecorder.record(record);
+        return execution;
+    }
+
+    private AgentLoopExecution doExecute(AgentLoopRequest request, List<ToolExecutionLog> toolLogs, AgentLoopObserver observer,
+                                         List<Long> hopDurationsMs, long[] promptTokens, long[] completionTokens) {
         AgentLoopExecution execution = new AgentLoopExecution();
         execution.setMaxSteps(Math.max(aiAgentProperties.getMultiAgent().getMaxSteps(), 1));
 
@@ -62,8 +89,11 @@ public class ManualToolAgentLoopExecutor {
             execution.setTotalSteps(step);
             recordTrace(execution, toolLogs, observer, step, AgentLoopStatus.THINKING, "第 " + step + " 轮开始思考", List.of());
             ChatResponse response;
+            long hopStart = System.currentTimeMillis();
             try {
                 response = chatModel.call(new Prompt(messages, buildLoopOptions()));
+                hopDurationsMs.add(System.currentTimeMillis() - hopStart);
+                accumulateUsage(response, promptTokens, completionTokens);
             } catch (Exception ex) {
                 log.warn("AgentLoop thinking failed at step={}", step, ex);
                 execution.setStatus(AgentLoopStatus.ERROR);
@@ -266,6 +296,24 @@ public class ManualToolAgentLoopExecutor {
             observer.onToolExecuted(toolLog);
         } catch (Exception ex) {
             log.warn("AgentLoop observer tool callback failed", ex);
+        }
+    }
+
+    /** 从 ChatResponse 元数据累计 prompt/completion tokens（usage 可能缺失，容错处理） */
+    private void accumulateUsage(ChatResponse response, long[] promptTokens, long[] completionTokens) {
+        try {
+            if (response == null || response.getMetadata() == null || response.getMetadata().getUsage() == null) {
+                return;
+            }
+            var usage = response.getMetadata().getUsage();
+            if (usage.getPromptTokens() != null) {
+                promptTokens[0] += usage.getPromptTokens();
+            }
+            if (usage.getCompletionTokens() != null) {
+                completionTokens[0] += usage.getCompletionTokens();
+            }
+        } catch (Exception ex) {
+            log.debug("Failed to accumulate chat usage metadata: {}", ex.getMessage());
         }
     }
 

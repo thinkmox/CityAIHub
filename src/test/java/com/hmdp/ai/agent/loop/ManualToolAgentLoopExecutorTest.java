@@ -3,6 +3,7 @@ package com.hmdp.ai.agent.loop;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hmdp.ai.agent.prompt.AgentLoopPromptProvider;
 import com.hmdp.ai.config.AiAgentProperties;
+import com.hmdp.ai.observability.AiCallStatsRecorder;
 import com.hmdp.ai.tool.AgentLoopControlTools;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -52,7 +53,8 @@ class ManualToolAgentLoopExecutorTest {
                 registry,
                 new AgentLoopPromptProvider(),
                 properties,
-                new ObjectMapper()
+                new ObjectMapper(),
+                new AiCallStatsRecorder()
         );
 
         AgentLoopRequest request = new AgentLoopRequest();
@@ -95,7 +97,8 @@ class ManualToolAgentLoopExecutorTest {
                 registry,
                 new AgentLoopPromptProvider(),
                 properties,
-                new ObjectMapper()
+                new ObjectMapper(),
+                new AiCallStatsRecorder()
         );
 
         AgentLoopRequest request = new AgentLoopRequest();
@@ -134,7 +137,8 @@ class ManualToolAgentLoopExecutorTest {
                 registry,
                 new AgentLoopPromptProvider(),
                 properties,
-                new ObjectMapper()
+                new ObjectMapper(),
+                new AiCallStatsRecorder()
         );
 
         AgentLoopRequest request = new AgentLoopRequest();

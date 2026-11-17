@@ -1,16 +1,20 @@
 package com.hmdp.ai.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hmdp.ai.agent.loop.AgentLoopExecutor;
 import com.hmdp.ai.config.AiAgentProperties;
 import com.hmdp.ai.entity.AiConversation;
 import com.hmdp.ai.entity.AiMessage;
 import com.hmdp.ai.memory.ConversationMemoryService;
+import com.hmdp.ai.observability.AiCallStatsRecorder;
 import com.hmdp.ai.rag.indexer.AiVectorIndexService;
+import com.hmdp.ai.rag.retriever.AiRagRetriever;
 import com.hmdp.dto.CreateChatMessageRequest;
 import com.hmdp.dto.CreateChatMessageResponse;
 import com.hmdp.dto.UserDTO;
 import com.hmdp.event.ChatMessageCreatedEvent;
 import com.hmdp.service.ChatSseService;
+import com.hmdp.service.IShopService;
 import com.hmdp.utils.UserHolder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -35,8 +39,12 @@ class AiAgentServiceImplTest {
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         AiAgentServiceImpl service = new AiAgentServiceImpl(
                 conversationMemoryService,
+                new AiCallStatsRecorder(),
                 mock(AgentLoopExecutor.class),
                 mock(AiVectorIndexService.class),
+                mock(AiRagRetriever.class),
+                mock(IShopService.class),
+                new ObjectMapper(),
                 new AiAgentProperties(),
                 publisher,
                 mock(ChatSseService.class)

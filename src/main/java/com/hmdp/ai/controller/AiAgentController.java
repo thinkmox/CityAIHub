@@ -78,6 +78,13 @@ public class AiAgentController {
         return aiAgentService.recommend(request);
     }
 
+    /** AI 调用可观测统计（登录由拦截器保证） */
+    @SlidingWindowLimit(keySpEL = "'ai-stats'", windowSize = 1, timeUnit = TimeUnit.MINUTES, maxRequests = 60)
+    @GetMapping("/stats")
+    public java.util.Map<String, Object> stats() {
+        return aiAgentService.getAiCallStats();
+    }
+
     @SlidingWindowLimit(keySpEL = "#shopId", windowSize = 1, timeUnit = TimeUnit.MINUTES, maxRequests = 10)
     @GetMapping("/analyze/shop/{shopId}")
     public ShopInsightResponse analyzeShop(@PathVariable("shopId") Long shopId) {
