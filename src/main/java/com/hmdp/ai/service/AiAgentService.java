@@ -28,6 +28,9 @@ public interface AiAgentService {
 
     ShopInsightResponse analyzeShop(Long shopId);
 
+    /** AI 调用可观测统计（近 100 次 ring buffer 聚合） */
+    java.util.Map<String, Object> getAiCallStats();
+
     IndexRebuildResponse rebuildAll();
 
     IndexRebuildResponse rebuildShop(Long shopId);

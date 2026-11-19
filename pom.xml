@@ -135,6 +135,17 @@
                             <groupId>org.projectlombok</groupId>
                             <artifactId>lombok</artifactId>
                         </exclude>
+                        <!-- 排除 jul-to-slf4j 不打入 fat jar。Spring Boot 的
+                             LogbackLoggingSystem 检测到该包会自动安装 JUL→SLF4J 桥接，
+                             Tomcat 内部线程(NioEndpoint$SocketProcessor)经桥接记带异常的
+                             error 日志时，logback LoggingEvent 构造可能抛 NoClassDefFoundError:
+                             ThrowableProxy 导致工作线程中断。移除后桥接不会安装
+                             （ClassUtils.isPresent=false），Tomcat JUL 日志走自身
+                             ConsoleHandler 输出到 stdout，应用 SLF4J/logback 日志不受影响。 -->
+                        <exclude>
+                            <groupId>org.slf4j</groupId>
+                            <artifactId>jul-to-slf4j</artifactId>
+                        </exclude>
                     </excludes>
                 </configuration>
             </plugin>

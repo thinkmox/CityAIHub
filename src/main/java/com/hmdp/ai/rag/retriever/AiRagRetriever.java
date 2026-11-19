@@ -79,8 +79,23 @@ public class AiRagRetriever {
     }
 
     public List<ShopToolDTO> searchShopProfiles(String query, Integer topK) {
+        return searchShopProfiles(query, topK, null);
+    }
+
+    /**
+     * 带阈值的店铺画像检索：threshold 传 null 走全局默认，传低值用于
+     * 推荐卡片兜底（语义是"取 topK 候选"而非"严格相关性过滤"，
+     * 全局 0.65 阈值会让短 query 频繁空手而归）。
+     */
+    public List<ShopToolDTO> searchShopProfiles(String query, Integer topK, Double similarityThreshold) {
         int finalTopK = topK == null || topK <= 0 ? aiAgentProperties.getRag().getTopK() : topK;
-        return shopProfileVectorStore.similaritySearch(buildSearchRequest(query, finalTopK, null))
+        SearchRequest.Builder builder = SearchRequest.builder()
+                .query(StringUtils.hasText(query) ? query : "推荐店铺")
+                .topK(finalTopK);
+        if (similarityThreshold != null) {
+            builder.similarityThreshold(similarityThreshold);
+        }
+        return shopProfileVectorStore.similaritySearch(builder.build())
                 .stream()
                 .map(this::toShopHit)
                 .toList();

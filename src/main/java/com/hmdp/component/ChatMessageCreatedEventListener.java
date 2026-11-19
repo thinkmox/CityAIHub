@@ -77,6 +77,7 @@ public class ChatMessageCreatedEventListener {
             loopRequest.setX(event.getX());
             loopRequest.setY(event.getY());
             loopRequest.setHistoryMessages(historyMessages);
+            loopRequest.setRequestType("chat");
 
             AgentLoopResult loopResult = agentLoopExecutor.execute(loopRequest, new StreamingLoopObserver(event));
             String assistantReply = buildAssistantReply(loopResult.getAgentLoopExecution());

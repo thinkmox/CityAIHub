@@ -1,0 +1,9 @@
+{
+  "name": "cityaihub-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CityAIHub GUI 回归走查脚本（puppeteer-core + 本机 Edge headless）",
+  "dependencies": {
+    "puppeteer-core": "^24.43.1"
+  }
+}
