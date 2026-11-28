@@ -7,6 +7,7 @@ import org.aspectj.lang.reflect.MethodSignature;
 import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
+import org.redisson.client.codec.StringCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
@@ -106,51 +107,50 @@ public class SlidingWindowLimitAspect {
     private boolean isRateLimited(String key, int windowSize, TimeUnit timeUnit, int maxRequests) {
         // 1. 计算窗口大小（毫秒）
         long windowMillis = convertToMillis(windowSize, timeUnit);
-        // 2. 获取当前时间和窗口起始时间
-        long currentTime = System.currentTimeMillis();
-        long windowStartTime = currentTime - windowMillis;
-        // 3. 生成唯一请求ID（避免重复计数）
+        // 2. 生成唯一请求ID（避免重复计数）；窗口时间由 Redis 服务端 TIME 提供（见 Lua）
         String requestId = UUID.randomUUID().toString();
         // 4. 计算过期时间（秒），兜底为60秒，避免负数
         long expireSeconds = Math.max(calculateExpireSeconds(windowMillis), 60);
 
         // 5. 修复后的Lua脚本（核心：增加参数兜底+count类型转换）
+        // 修复：窗口时间取 Redis 服务端 TIME（replicate_commands 允许非确定性命令后写）；
+        // 客户端 System.currentTimeMillis 在 Windows 跨核下非单调，曾造成窗口漏计超放（实测 60 阈值放行 65-79）
         String luaScript =
-                "-- 强制转换参数为浮点型，空值兜底\n" +
-                        "local currentTime = tonumber(ARGV[1]) or 0.0\n" +
-                        "local windowStartTime = tonumber(ARGV[2]) or 0.0\n" +
-                        "local requestId = ARGV[3] or ''\n" +
-                        "local maxRequests = tonumber(ARGV[4]) or 0.0\n" +
-                        "local expireSeconds = tonumber(ARGV[5]) or 60.0\n" +
+                "redis.replicate_commands()\n" +
+                        "local t = redis.call('TIME')\n" +
+                        "local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)\n" +
+                        "local windowStartTime = now - tonumber(ARGV[1])\n" +
+                        "local requestId = ARGV[2]\n" +
+                        "local maxRequests = tonumber(ARGV[3]) or 0.0\n" +
+                        "local expireSeconds = tonumber(ARGV[4]) or 60.0\n" +
                         "\n" +
-                        "-- 清理窗口外的过期请求\n" +
                         "redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', windowStartTime)\n" +
-                        "-- 统计窗口内请求数，转换为数字并兜底\n" +
-                        "local count = tonumber(redis.call('ZCOUNT', KEYS[1], windowStartTime, currentTime)) or 0.0\n" +
+                        "local count = tonumber(redis.call('ZCOUNT', KEYS[1], windowStartTime, now)) or 0.0\n" +
                         "\n" +
-                        "-- 限流判断（maxRequests为0时直接放行，避免误限流）\n" +
                         "if maxRequests > 0 and count >= maxRequests then\n" +
-                        "    return 1\n" +  // 触发限流
+                        "    return 1\n" +
                         "end\n" +
                         "\n" +
-                        "-- 记录当前请求（分值为当前时间戳，确保浮点型）\n" +
-                        "redis.call('ZADD', KEYS[1], currentTime, requestId)\n" +
-                        "-- 设置过期时间（确保为正数）\n" +
+                        "redis.call('ZADD', KEYS[1], now, requestId)\n" +
                         "redis.call('EXPIRE', KEYS[1], math.max(expireSeconds, 60))\n" +
-                        "return 0";  // 允许通过
+                        "return 0";
 
         try {
             RScript script = redissonClient.getScript();
-            Long result = script.eval(
+            // 压测发现：Redisson 对 eval 参数按默认 codec 二进制/JSON 编码（带类型标签或引号），
+            // Lua tonumber 解析失败兜底为 0 => maxRequests 恒为 0 永不限流、窗口时间恒为 0
+            // 导致 ZREMRANGEBYSCORE 每次清空桶。修复：全部 ARGV 按十进制字符串传参。
+            // 注意必须用 StringCodec：默认 codec 会对参数带类型标签/JSON 引号，Lua tonumber 仍解析失败
+            RScript stringScript = redissonClient.getScript(StringCodec.INSTANCE);
+            Long result = stringScript.eval(
                     RScript.Mode.READ_WRITE,
                     luaScript,
                     RScript.ReturnType.INTEGER,
                     Collections.singletonList(key),
-                    (double) currentTime,  // 浮点型传递
-                    (double) windowStartTime,
+                    String.valueOf(convertToMillis(windowSize, timeUnit)),
                     requestId,
-                    (double) maxRequests,
-                    (double) expireSeconds
+                    String.valueOf(maxRequests),
+                    String.valueOf(calculateExpireSeconds(convertToMillis(windowSize, timeUnit)))
             );
             // 返回true表示触发限流，false表示放行
             return result != null && result == 1;
