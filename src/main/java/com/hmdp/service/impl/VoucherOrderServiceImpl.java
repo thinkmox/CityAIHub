@@ -269,8 +269,14 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         if (seckillVoucher == null || seckillVoucher.getStock() == null) {
             return false;
         }
-        stringRedisTemplate.opsForValue().set(SECKILL_STOCK_KEY + voucherId, seckillVoucher.getStock().toString());
-        log.info("检测到秒杀库存缺失，已按需补热到 Redis，voucherId={}, stock={}", voucherId, seckillVoucher.getStock());
+        // 压测发现的竞态：冷启动必须 SETNX，否则并发请求各自把 DB 库存重复 SET 回 Redis，
+        // 覆盖其他请求已执行的扣减，导致 Redis 放行数超过 DB 真实库存（实测 122 > 100），
+        // 超额订单在消费端扣减失败后回滚，产生用户侧"成功"但订单未创建的不一致。
+        Boolean initialized = stringRedisTemplate.opsForValue().setIfAbsent(
+                SECKILL_STOCK_KEY + voucherId, seckillVoucher.getStock().toString());
+        if (Boolean.FALSE.equals(initialized)) {
+            log.info("秒杀库存已由其他请求预热，跳过覆盖，voucherId={}", voucherId);
+        }
         return true;
     }
 
